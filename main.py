@@ -1,5 +1,6 @@
 import json
 import os
+from typing import List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,7 +9,7 @@ from google import genai
 from google.genai import types
 
 
-app = FastAPI(title="DEVFIX API")
+app = FastAPI(title="DEVFIX - Code Bug Finder API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,14 +23,23 @@ app.add_middleware(
 )
 
 
-class FixRequest(BaseModel):
-    error: str = Field(..., min_length=3, max_length=5000)
-    language: str = Field(..., min_length=1, max_length=50)
+class CodeCheckRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=15000, description="Full source code to inspect")
+    language: str = Field(..., min_length=1, max_length=50, description="Programming language (e.g., Python, C, JS)")
 
 
-class FixResponse(BaseModel):
-    explanation: str
-    fix: str
+class CodeIssue(BaseModel):
+    line_number: int
+    wrong_code: str
+    reason: str
+    suggested_fix: str
+
+
+class CodeCheckResponse(BaseModel):
+    has_errors: bool
+    summary: str
+    issues: List[CodeIssue]
+    corrected_full_code: str
 
 
 api_key = os.getenv("GEMINI_API_KEY")
@@ -38,7 +48,7 @@ client = genai.Client(api_key=api_key) if api_key else None
 
 @app.get("/")
 async def root():
-    return {"name": "DEVFIX API", "docs": "/docs"}
+    return {"name": "DEVFIX Code Bug Finder API", "docs": "/docs"}
 
 
 @app.get("/health")
@@ -46,20 +56,34 @@ async def health():
     return {"status": "ok"}
 
 
-@app.post("/api/fix", response_model=FixResponse)
-async def fix_error(request: FixRequest):
+@app.post("/api/check", response_model=CodeCheckResponse)
+async def check_code(request: CodeCheckRequest):
     if client is None:
         raise HTTPException(
             status_code=503,
             detail="GEMINI_API_KEY environment variable is required",
         )
 
-    prompt = f"""
-You are DEVFIX, a programming error assistant.
-Analyze this error using the requested programming language.
+    # Add line numbers to the input code so the model pinpoints exact lines
+    numbered_lines = "\n".join(
+        f"{idx}: {line}" for idx, line in enumerate(request.code.splitlines(), start=1)
+    )
 
-Language: {request.language}
-Error: {request.error}
+    prompt = f"""
+You are a strict static code analyzer and debugging assistant.
+Inspect the following {request.language} code line by line and find EVERY syntax error, logical bug, runtime crash risk, or wrong code.
+
+Code with line numbers:
+{numbered_lines}
+
+For each mistake found, provide:
+- line_number: the exact line number where the wrong code is written
+- wrong_code: the exact snippet of wrong code on that line
+- reason: clear explanation of why it is wrong
+- suggested_fix: the corrected line of code
+
+Also provide a brief overall summary and the complete corrected_full_code (without line number prefixes).
+If there are no errors, set has_errors to false and return an empty issues list.
 """
 
     try:
@@ -68,12 +92,12 @@ Error: {request.error}
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=FixResponse,
+                response_schema=CodeCheckResponse,
             ),
         )
 
         result = json.loads(response.text)
-        return FixResponse(**result)
+        return CodeCheckResponse(**result)
 
     except Exception as exc:
         raise HTTPException(
