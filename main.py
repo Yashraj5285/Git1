@@ -3,7 +3,7 @@ import os
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
@@ -23,8 +23,8 @@ app.add_middleware(
 
 
 class FixRequest(BaseModel):
-    error: str
-    language: str
+    error: str = Field(..., min_length=3, max_length=5000)
+    language: str = Field(..., min_length=1, max_length=50)
 
 
 class FixResponse(BaseModel):
@@ -41,6 +41,11 @@ async def root():
     return {"name": "DEVFIX API", "docs": "/docs"}
 
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
 @app.post("/api/fix", response_model=FixResponse)
 async def fix_error(request: FixRequest):
     if client is None:
@@ -51,22 +56,10 @@ async def fix_error(request: FixRequest):
 
     prompt = f"""
 You are DEVFIX, a programming error assistant.
-
 Analyze this error using the requested programming language.
 
-Language:
-{request.language}
-
-Error:
-{request.error}
-
-Return ONLY valid JSON with exactly these fields:
-{{
-  "explanation": "A simple explanation of what happened and why.",
-  "fix": "A formatted code snippet showing the corrected solution."
-}}
-
-Do not include Markdown fences outside the fix field.
+Language: {request.language}
+Error: {request.error}
 """
 
     try:
@@ -75,6 +68,7 @@ Do not include Markdown fences outside the fix field.
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
+                response_schema=FixResponse,
             ),
         )
 
